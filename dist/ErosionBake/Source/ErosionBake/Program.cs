@@ -2,14 +2,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
-using System.Text.Json;
 using ErosionBake;
 
 internal static class Program
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true,
-        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
-
     [STAThread]
     private static int Main(string[] args)
     {
@@ -53,7 +49,7 @@ internal static class Program
         ValidateOutput(output, floating);
         if (ridgePath != null) ValidateOutput(ridgePath, false);
         Settings settings = values.TryGetValue("settings", out var config) ?
-            JsonSerializer.Deserialize<Settings>(File.ReadAllText(config), JsonOptions) ?? throw new ArgumentException("Empty settings JSON.") : new();
+            SettingsFile.Read(config, validate: false) : new();
         foreach (var (key, value) in values)
             if (properties.TryGetValue(key, out PropertyInfo? property))
                 property.SetValue(settings, Convert.ChangeType(value, property.PropertyType, CultureInfo.InvariantCulture));
@@ -66,7 +62,7 @@ internal static class Program
         var result = Filter.Bake(image.Pixels, image.Width, image.Height, settings, ridgePath != null, threads);
         long clipped = HeightmapIO.Write(output, result.Heights, image.Width, image.Height, floating);
         if (ridgePath != null) HeightmapIO.Write(ridgePath, result.Ridges!, image.Width, image.Height);
-        if (settingsPath != null) File.WriteAllText(settingsPath, JsonSerializer.Serialize(settings, JsonOptions) + Environment.NewLine);
+        if (settingsPath != null) SettingsFile.Write(settingsPath, settings);
         Console.WriteLine($"Saved {output} ({watch.Elapsed.TotalSeconds:F2}s). Height range {result.Heights.Min():G6} .. {result.Heights.Max():G6}.");
         if (clipped > 0) Console.Error.WriteLine($"Clamped {clipped:N0} pixels to [0,1]. Use --float with TIFF to preserve the full height range.");
         return 0;

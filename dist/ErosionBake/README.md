@@ -1,16 +1,42 @@
 # Heightmap erosion baker
 
-A Windows command-line tool that bakes the erosion filter from the supplied
+A Windows app and command-line tool that bake the erosion filter from the supplied
 Shadertoy source into a heightmap. It runs on the CPU with multiple workers.
 It requires no GPU, rendering window, Unreal installation, or graphics setup.
 Windows image codecs handle image loading and 16-bit encoding.
 
-## Run
+## Run the app
 
 The built package is `dist/ErosionBake-Windows.zip`. Extract the **whole folder**.
 It requires the **.NET 10 Desktop Runtime for Windows** (x64 for this build):
 [runtime download](https://dotnet.microsoft.com/en-us/download/dotnet/10.0).
 The SDK is only needed to rebuild the source.
+
+Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
+
+1. Browse for your input heightmap. The app suggests a separate `-eroded.png`
+   output beside it, or you can browse to choose your own output file.
+2. Adjust the erosion settings. Each control includes a short explanation;
+   expand **Advanced filter settings** for the remaining shader controls.
+3. Optionally enable a ridge map, or choose **32-bit float TIFF** and a `.tif`
+   output to preserve heights outside 0–1.
+4. Click **Bake heightmap**. The window stays responsive while baking and shows
+   the saved paths, image dimensions, height range, elapsed time, and any clipping.
+
+**Import JSON** loads existing CLI presets. **Export JSON** saves all 25 filter
+settings in exactly the CLI format. Paths, output format, and CPU workers are
+chosen separately in the app and are not part of these presets. Invalid presets
+are rejected without changing the current controls. **Reset settings** restores
+the filter defaults. Numbers use a decimal point.
+
+The app asks before replacing existing outputs and prevents the selected input
+and outputs from sharing a path. Output folders must already exist. While a
+bake is running, wait for it to finish before closing the app.
+
+## Run from the command line
+
+The original **`erosion.exe`** command-line tool is also included and works as
+before. Both interfaces use the same erosion filter and image codecs.
 
 Open a terminal in the extracted folder:
 
@@ -139,7 +165,16 @@ dotnet build ErosionBake -c Release
 .\ErosionBake\bin\Release\net10.0-windows\erosion.exe --self-test
 ```
 
-The self-tests check closed-form filter equations, octave amplitude,
+The build also tests all GUI settings, JSON round trips, invalid inputs, source
+protection, and background PNG/ridge/float TIFF baking against the shared filter.
+To run these checks separately after building the GUI:
+
+```powershell
+dotnet build ErosionBake.Gui -c Release
+dotnet .\ErosionBake.Gui\bin\Release\net10.0-windows\ErosionBake.dll --self-test
+```
+
+The filter self-tests check closed-form filter equations, octave amplitude,
 determinism across worker counts, tiny/rectangular rasters, degenerate
 parameters, 16-bit PNG/TIFF precision, RGB16 red-channel selection, clipping,
 and lossless float TIFF round trips. They do not establish a pixel-for-pixel
