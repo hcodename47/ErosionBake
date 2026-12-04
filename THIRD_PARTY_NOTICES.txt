@@ -1,0 +1,17 @@
+The Phacelle Noise and Advanced Terrain Erosion Filter algorithms are
+copyright (c) 2025 Rune Skovbo Johansen and subject to the Mozilla Public
+License, v. 2.0: https://mozilla.org/MPL/2.0/
+
+The modified CPU implementation is in ErosionBake/ErosionFilter.cs in this
+workspace, and Source/ErosionBake/ErosionFilter.cs in the executable package.
+Its source is included with the package. Preserve the notices and provide
+the MPL-covered source, including modifications, when distributing it.
+
+Original reference: https://www.shadertoy.com/view/wXcfWn
+Local reference: Docs/Erosion/bufferA.txt, PhacelleNoise and ErosionFilter.
+
+Changes: C# CPU implementation using double precision; independent seeded
+integer hash; finite-difference slopes from an input raster; configurable
+height/fade mapping; parallel per-pixel evaluation; safe degenerate handling.
+No code from the Common, Buffer B or Image tabs is included in the executable.
+The changed hash produces a different random arrangement of gullies.
