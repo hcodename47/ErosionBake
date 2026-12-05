@@ -1,5 +1,9 @@
+# Local build outputs and release packages
 **/bin/
 **/obj/
+/dist/
+
+# Local tooling and generated test artifacts
 .venv/
 .dotnet/
 TestOutput/

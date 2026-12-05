@@ -17,7 +17,13 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
 1. Browse for your input heightmap. The app suggests a separate `-eroded.png`
    output beside it, or you can browse to choose your own output file.
 2. Optionally enable **Smooth gradients before erosion** to soften shallow
-   height steps from banding. Set **Strength** to zero to bake only the smoothing.
+   height steps from banding. **Smoothing radius** (0–128 pixels) blends wider
+   bands as it increases; zero preserves the input. **Edge protection** preserves
+   smaller height steps as it increases. Lower it to blend coarser bands, at the
+   cost of smoothing intentional terraces. Start at radius 8; try 16–24 for wide
+   bands. **Preview smoothing** compares shaded relief with identical lighting,
+   before erosion; adjust the sliders and preview again as needed.
+   Set **Strength** to zero to bake only the smoothing.
    Adjust the erosion settings. Each control includes a short explanation;
    expand **Advanced filter settings** for the remaining shader controls.
 3. Optionally enable a ridge map, or choose **32-bit float TIFF** and a `.tif`
@@ -26,7 +32,8 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
    the saved paths, image dimensions, height range, elapsed time, and any clipping.
 
 **Import JSON** loads existing CLI presets. **Export JSON** saves all 25 filter
-settings in exactly the CLI format. Paths, output format, and CPU workers are
+settings in exactly the CLI format. Smoothing controls are separate from these
+erosion presets and are available in the Windows app. Paths, output format, and CPU workers are
 chosen separately in the app and are not part of these presets. Invalid presets
 are rejected without changing the current controls. **Reset settings** restores
 the filter defaults. Numbers use a decimal point.
@@ -131,6 +138,16 @@ decimal point. `--threads 4` limits CPU workers; automatic is the default.
 
 ## Algorithm and differences from the demo
 
+Optional gradient smoothing uses three separable box passes to approximate a
+Gaussian with a user-selected pixel radius. Each scanline is split at original
+height steps that exceed the edge-protection threshold, so protected edges do
+not erode over repeated passes. Running sums keep cost independent of radius.
+The radius is measured in source pixels, including in the preview. Larger radii
+soften terrain details and image boundaries; they cannot distinguish intentional
+terracing from banding. Edge protection ranges from a threshold of 64/255 at 0%
+to 1/255 at 100% (default: 4/255). These are normalized height differences,
+independent of the file's bit depth. Preview lighting uses the current HeightScale.
+
 `ErosionBake/ErosionFilter.cs` ports `PhacelleNoise` and `ErosionFilter` from
 `Docs/Erosion/bufferA.txt`, preserving the octave accumulation, slope-directed
 gullies, masks, rounding, and ridge signal. The unused output slope/debug
@@ -160,7 +177,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 This builds and tests the app, creates the example maps, and packages
-`dist/ErosionBake-Windows.zip`. Alternatively:
+`dist/ErosionBake-Windows.zip`. Build outputs, `dist/`, and `TestOutput/` stay
+local and are ignored by Git. Upload the ZIP manually as a GitHub Release asset
+when publishing a release. The repository contains source, build scripts, and
+documentation. Alternatively:
 
 ```powershell
 dotnet build ErosionBake -c Release

@@ -26,6 +26,14 @@ internal static class GuiTests
         {
             Check(window.Editors.Count == typeof(Settings).GetProperties().Length, "every JSON setting has an editor");
             Check(window.ReadSettings() == new Settings(), "GUI defaults match CLI defaults");
+            Check(window.ReadSmoothing().Radius == 8 && Math.Abs(window.ReadSmoothing().EdgeThreshold - 4.0 / 255) < 1e-12,
+                "smoothing slider defaults match filter defaults");
+            window.SmoothingRadius.Value = 24;
+            window.EdgeProtection.Value = 0;
+            Check(window.ReadSmoothing().Radius == 24 && window.ReadSmoothing().EdgeThreshold == 64.0 / 255,
+                "sliders map to radius and height-step protection");
+            window.SmoothingRadius.Value = 8;
+            window.EdgeProtection.Value = 100 * (1 - Math.Log2(4) / 6);
             if (screenshot != null)
             {
                 var content = (FrameworkElement)window.Content;
@@ -88,6 +96,33 @@ internal static class GuiTests
             Check(smoothed[3] > steps[3] && smoothed[4] < steps[4], "smoothing softens a shallow height step");
             Check(smoothed[7] == steps[7] && smoothed[8] == steps[8], "smoothing keeps the sharp edge");
             Check(HeightmapIO.Read(stepped).Pixels.SequenceEqual(steps), "smoothing preserves the input file");
+            Reject(() => BakeRequest.Create(input, output, null, false, "1", true, new() { Radius = -1 }), "negative radius rejected");
+            Reject(() => BakeRequest.Create(input, output, null, false, "1", true, new() { EdgeThreshold = double.NaN }), "invalid edge threshold rejected");
+            // Wide quantization plateaus require a larger radius, not just more output levels.
+            float[] ramp = Enumerable.Range(0, 512).Select(x => (float)(0.1 + 0.12 * x / 511)).ToArray();
+            float[] banded = ramp.Select(v => (float)(Math.Round(v * 255) / 255)).ToArray();
+            var small = Filter.Bake(banded, 512, 1, new() { Strength = 0 }, smoothGradients: true, smoothing: new() { Radius = 2 }).Heights;
+            var wide = Filter.Bake(banded, 512, 1, new() { Strength = 0 }, smoothGradients: true, smoothing: new() { Radius = 12 }).Heights;
+            double Error(float[] data) => Enumerable.Range(64, 384).Average(i => Math.Pow(data[i] - ramp[i], 2));
+            Check(Error(wide) < Error(small) * 0.1, "larger radius reconstructs broad shallow bands");
+            var zero = Filter.Bake(banded, 512, 1, new() { Strength = 0 }, smoothGradients: true, smoothing: new() { Radius = 0 }).Heights;
+            Check(zero.SequenceEqual(banded), "zero radius preserves input exactly");
+            var protectedSteps = Filter.Bake(steps, steps.Length, 1, new() { Strength = 0 }, smoothGradients: true,
+                smoothing: new() { EdgeThreshold = 0.001 }).Heights;
+            Check(protectedSteps.SequenceEqual(steps), "strong protection retains intentional small terraces");
+            var adjustableRequest = BakeRequest.Create(stepped, floatRequest.Output, null, true, "2", true, new() { Radius = 0 });
+            adjustableRequest.Run(new() { Strength = 0 });
+            Check(HeightmapIO.Read(floatRequest.Output).Pixels.SequenceEqual(steps), "GUI bake forwards selected smoothing options");
+            var preview = Task.Run(() => SmoothingPreview.Create(input, new(), 0.25)).GetAwaiter().GetResult();
+            Check(preview.Before.IsFrozen && preview.After.IsFrozen && preview.Before.PixelWidth == 7 && preview.After.PixelHeight == 5,
+                "preview uses source dimensions and can cross worker threads");
+            foreach (var (width, height) in new[] { (1, 1), (1, 13), (17, 1), (7, 5) })
+            {
+                var constant = Enumerable.Repeat(0.3f, width * height).ToArray();
+                var filtered = Filter.Bake(constant, width, height, new() { Strength = 0 }, smoothGradients: true,
+                    smoothing: new() { Radius = 128 }).Heights;
+                Check(filtered.SequenceEqual(constant), "large radius preserves constant tiny and rectangular rasters");
+            }
             Console.WriteLine("GUI self-tests passed (all settings, JSON, validation, background bake, PNG/ridge/float TIFF).");
         }
         finally

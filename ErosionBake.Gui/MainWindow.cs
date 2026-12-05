@@ -26,6 +26,8 @@ internal sealed class MainWindow : Window
     private readonly TextBlock status = new() { Text = "Choose an input heightmap and an output file to begin.", TextWrapping = TextWrapping.Wrap };
     private readonly ProgressBar progress = new() { Height = 5, Margin = new(0, 10, 0, 10), Visibility = Visibility.Collapsed };
     private bool busy;
+    internal readonly Slider SmoothingRadius = new() { Minimum = 0, Maximum = 128, Value = 8, TickFrequency = 1, IsSnapToTickEnabled = true };
+    internal readonly Slider EdgeProtection = new() { Minimum = 0, Maximum = 100, Value = 100 * (1 - Math.Log2(4) / 6), TickFrequency = 1 };
     private const string OutputFilter = "16-bit PNG (*.png)|*.png|TIFF (*.tif;*.tiff)|*.tif;*.tiff";
 
     // Metadata controls presentation only. Settings remains the source of truth for values and validation.
@@ -79,6 +81,15 @@ internal sealed class MainWindow : Window
         form.Children.Add(new TextBlock { Text = "Choose a painted heightmap, adjust the look, and bake. Your input stays safe.", Margin = new(0, 4, 0, 18), TextWrapping = TextWrapping.Wrap });
         AddPath("Input heightmap", input, BrowseInput);
         form.Children.Add(smoothGradients);
+        var smoothingControls = new StackPanel { Margin = new(0, 0, 0, 8), IsEnabled = false };
+        AddSlider(smoothingControls, "Smoothing radius", SmoothingRadius, v => $"{v:F0} px",
+            "Wider radii blend wider bands and soften more terrain detail. Zero preserves the input.");
+        AddSlider(smoothingControls, "Edge protection", EdgeProtection, v => $"{v:F0}%",
+            "Higher values preserve smaller height steps. Lower values blend larger bands and intentional terraces.");
+        smoothingControls.Children.Add(Button("Preview smoothing", async () => await PreviewSmoothingAsync()));
+        form.Children.Add(smoothingControls);
+        smoothGradients.Checked += (_, _) => smoothingControls.IsEnabled = true;
+        smoothGradients.Unchecked += (_, _) => smoothingControls.IsEnabled = false;
         AddPath("Eroded heightmap", output, () => BrowseOutput(output, floatOutput.IsChecked == true));
         form.Children.Add(floatOutput);
         form.Children.Add(ridgeEnabled);
@@ -90,7 +101,8 @@ internal sealed class MainWindow : Window
         var toolbar = new WrapPanel();
         toolbar.Children.Add(Button("Import JSON…", Import));
         toolbar.Children.Add(Button("Export JSON…", Export));
-        toolbar.Children.Add(Button("Reset settings", () => { SetSettings(new()); status.Text = "Default settings restored."; }));
+        toolbar.Children.Add(Button("Reset settings", () => { SetSettings(new()); SmoothingRadius.Value = 8;
+            EdgeProtection.Value = 100 * (1 - Math.Log2(4) / 6); smoothGradients.IsChecked = false; status.Text = "Default settings restored."; }));
         form.Children.Add(toolbar);
         form.Children.Add(new TextBlock { Text = "Erosion settings", FontSize = 19, FontWeight = FontWeights.SemiBold, Margin = new(0, 14, 0, 8) });
         var main = new StackPanel(); form.Children.Add(main);
@@ -201,7 +213,7 @@ internal sealed class MainWindow : Window
         {
             var settings = ReadSettings();
             var request = BakeRequest.Create(input.Text, output.Text, ridgeEnabled.IsChecked == true ? ridge.Text : null,
-                floatOutput.IsChecked == true, threads.Text, smoothGradients.IsChecked == true);
+                floatOutput.IsChecked == true, threads.Text, smoothGradients.IsChecked == true, ReadSmoothing());
             var existing = new[] { request.Output, request.Ridge }.Where(p => p != null && File.Exists(p)).ToArray();
             if (existing.Length > 0 && MessageBox.Show(this, "Replace these existing files?\n\n" + string.Join("\n", existing), "Replace output files", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             busy = true; form.IsEnabled = false; progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;
@@ -221,5 +233,43 @@ internal sealed class MainWindow : Window
         string message = e is AggregateException a ? a.Flatten().InnerExceptions[0].Message : e.Message;
         status.Text = message;
         MessageBox.Show(this, message, "Please check your settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    internal GradientSmoothing ReadSmoothing() => new()
+    {
+        Radius = (int)SmoothingRadius.Value,
+        EdgeThreshold = Math.Pow(2, 6 * (1 - EdgeProtection.Value / 100)) / 255
+    };
+
+    private static void AddSlider(Panel panel, string label, Slider slider, Func<double, string> format, string hint)
+    {
+        var row = new DockPanel { Margin = new(0, 4, 8, 4) };
+        row.Children.Add(new TextBlock { Text = label, Width = 180, VerticalAlignment = VerticalAlignment.Center });
+        var value = new TextBlock { Width = 65, TextAlignment = TextAlignment.Right, Text = format(slider.Value) };
+        DockPanel.SetDock(value, Dock.Right); row.Children.Add(value);
+        slider.ToolTip = hint;
+        System.Windows.Automation.AutomationProperties.SetName(slider, label);
+        slider.ValueChanged += (_, _) => value.Text = format(slider.Value);
+        row.Children.Add(slider); panel.Children.Add(row);
+        panel.Children.Add(new TextBlock { Text = hint, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+    }
+
+    private async Task PreviewSmoothingAsync()
+    {
+        if (busy) return;
+        try
+        {
+            string path = Path.GetFullPath(input.Text.Trim());
+            var options = ReadSmoothing();
+            double heightScale = ReadSettings().HeightScale;
+            busy = true; form.IsEnabled = false;
+            progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;
+            status.Text = "Preparing shaded smoothing preview…";
+            var previews = await Task.Run(() => SmoothingPreview.Create(path, options, heightScale));
+            SmoothingPreview.Show(this, previews.Before, previews.After, options.Radius);
+            status.Text = "Preview finished. Adjust the sliders and preview again, or bake the heightmap.";
+        }
+        catch (Exception e) { ShowError(e); }
+        finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; }
     }
 }

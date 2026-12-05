@@ -58,6 +58,18 @@ public sealed record Settings
     }
 }
 
+public sealed record GradientSmoothing
+{
+    public int Radius { get; init; } = 8;
+    public double EdgeThreshold { get; init; } = 4.0 / 255;
+
+    public void Validate()
+    {
+        if (Radius < 0 || Radius > 128 || !double.IsFinite(EdgeThreshold) || EdgeThreshold <= 0)
+            throw new ArgumentException("Smoothing radius must be 0–128 pixels and edge threshold must be finite and positive.");
+    }
+}
+
 public static class Filter
 {
     private const double Tau = 6.28318530717959;
@@ -143,14 +155,20 @@ public static class Filter
     }
 
     public static (float[] Heights, float[]? Ridges) Bake(float[] input, int width, int height,
-        Settings s, bool ridges = false, int threads = -1, bool smoothGradients = false)
+        Settings s, bool ridges = false, int threads = -1, bool smoothGradients = false,
+        GradientSmoothing? smoothing = null)
     {
         s.Validate();
         if (width < 1 || height < 1 || input.Length != checked(width * height))
             throw new ArgumentException("Invalid raster dimensions.");
         if (input.Any(v => !float.IsFinite(v))) throw new ArgumentException("Heightmap contains NaN or infinity.");
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = threads };
-        if (smoothGradients) input = SmoothGradients(input, width, height, parallel);
+        if (smoothGradients)
+        {
+            smoothing ??= new();
+            smoothing.Validate();
+            input = SmoothGradients(input, width, height, parallel, smoothing);
+        }
         float[] output = new float[input.Length];
         float[]? ridge = ridges ? new float[input.Length] : null;
         // One unit along the shorter image dimension: isotropic, resolution-independent cells.
@@ -183,39 +201,48 @@ public static class Filter
         return (output, ridge);
     }
 
-    private static float[] SmoothGradients(float[] original, int width, int height, ParallelOptions parallel)
+    private static float[] SmoothGradients(float[] original, int width, int height, ParallelOptions parallel,
+        GradientSmoothing options)
     {
-        const int passes = 16;
-        const double edgeThreshold = 4.0 / 255.0;
+        if (options.Radius == 0) return original;
         var current = (float[])original.Clone();
         var next = new float[original.Length];
-
-        // Keep edge weights tied to the painted heights through all passes.
-        for (int pass = 0; pass < passes; pass++)
+        // Three separable box passes approximate a Gaussian. Running sums make cost
+        // independent of radius. Split scanlines at original sharp edges so repeated
+        // passes cannot gradually erase protected cliffs. No wrapping at image edges.
+        for (int pass = 0; pass < 3; pass++)
         {
-            Parallel.For(0, height, parallel, y =>
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    int i = y * width + x;
-                    double delta = 0;
-                    if (x > 0) delta += NeighborDelta(i, i - 1);
-                    if (x + 1 < width) delta += NeighborDelta(i, i + 1);
-                    if (y > 0) delta += NeighborDelta(i, i - width);
-                    if (y + 1 < height) delta += NeighborDelta(i, i + width);
-                    next[i] = (float)(current[i] + delta / 8);
-                }
-            });
+            BlurLines(width, height, 1, width);
+            (current, next) = (next, current);
+            BlurLines(height, width, width, 1);
             (current, next) = (next, current);
         }
-
         return current;
 
-        double NeighborDelta(int i, int neighbor)
+        void BlurLines(int length, int lines, int stride, int lineStride)
         {
-            double originalStep = Math.Abs((double)original[i] - original[neighbor]);
-            double weight = Math.Max(0, 1 - originalStep / edgeThreshold);
-            return weight * weight * ((double)current[neighbor] - current[i]);
+            Parallel.For(0, lines, parallel, line =>
+            {
+                int offset = line * lineStride;
+                int start = 0;
+                while (start < length)
+                {
+                    int end = start + 1;
+                    while (end < length && Math.Abs((double)original[offset + end * stride]
+                        - original[offset + (end - 1) * stride]) < options.EdgeThreshold) end++;
+                    double sum = 0;
+                    int left = start, right = start;
+                    for (int p = start; p < end; p++)
+                    {
+                        int targetRight = Math.Min(end, p + options.Radius + 1);
+                        int targetLeft = Math.Max(start, p - options.Radius);
+                        while (right < targetRight) sum += current[offset + right++ * stride];
+                        while (left < targetLeft) sum -= current[offset + left++ * stride];
+                        next[offset + p * stride] = (float)(sum / (right - left));
+                    }
+                    start = end;
+                }
+            });
         }
     }
 }
