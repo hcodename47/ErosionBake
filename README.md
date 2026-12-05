@@ -51,6 +51,12 @@ the filter defaults. Numbers use a decimal point.
 The compact controls are grouped into collapsible **Files**, **Erosion settings**,
 **Gradient smoothing**, **Advanced filter settings**, and **CPU workers** sections.
 Drag the divider between settings and preview to resize the panels.
+Each erosion number has a slider beside its input field. Sliders use practical
+editing ranges: strength 0–1, scale 0.005–1, height scale 0.01–2, octaves 0–12,
+weights 0–1, and height offset -1–1. Hover for the range of any slider.
+Numeric fields retain full precision and accept the filter's wider valid ranges;
+the slider rests at its endpoint when a typed or imported value is outside its
+range. Integer settings snap to whole numbers. Slider changes update the live preview.
 
 The app asks before replacing existing outputs and prevents the selected input
 and outputs from sharing a path. Output folders must already exist. While a

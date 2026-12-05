@@ -39,6 +39,33 @@ internal static class GuiTests
         {
             Check(window.Editors.Count == typeof(Settings).GetProperties().Length, "every JSON setting has an editor");
             Check(window.ReadSettings() == new Settings(), "GUI defaults match CLI defaults");
+            Check(window.SettingSliders.Count == window.Editors.Count, "every erosion setting has a slider");
+            foreach (var (name, slider) in window.SettingSliders)
+            {
+                Check(slider.Value == Convert.ToDouble(typeof(Settings).GetProperty(name)!.GetValue(new Settings())),
+                    name + " slider matches the default value");
+                slider.Value = slider.Maximum;
+                window.ReadSettings();
+                Check(double.Parse(window.Editors[name].Text, System.Globalization.CultureInfo.InvariantCulture) == slider.Maximum,
+                    name + " slider maximum updates numeric field");
+                slider.Value = slider.Minimum;
+                window.ReadSettings();
+                Check(double.Parse(window.Editors[name].Text, System.Globalization.CultureInfo.InvariantCulture) == slider.Minimum,
+                    name + " slider minimum is valid");
+                window.SetSettings(new());
+            }
+            window.Editors["Strength"].Text = "0.123456789012345";
+            Check(window.SettingSliders["Strength"].Value == 0.123456789012345
+                && window.ReadSettings().Strength == 0.123456789012345, "typing synchronizes thumb without rounding precise values");
+            window.Editors["Strength"].Text = "12.3456789";
+            Check(window.SettingSliders["Strength"].Value == 1 && window.ReadSettings().Strength == 12.3456789,
+                "values beyond slider range remain intact");
+            window.Editors["Strength"].Text = "";
+            Check(!window.SettingSliders["Strength"].IsEnabled, "incomplete numeric input disables its slider without rewriting text");
+            window.Editors["Strength"].Text = "0.25";
+            Check(window.SettingSliders["Strength"].IsEnabled && window.SettingSliders["Strength"].Value == 0.25,
+                "slider recovers after valid numeric input");
+            window.SetSettings(new());
             Check(window.ReadSmoothing().Radius == 8 && Math.Abs(window.ReadSmoothing().EdgeThreshold - 4.0 / 255) < 1e-12,
                 "smoothing slider defaults match filter defaults");
             window.SmoothingRadius.Value = 24;
@@ -187,9 +214,10 @@ internal static class GuiTests
             window.Editors["Strength"].Text = "";
             PumpUntil(() => pane.Status.StartsWith("Preview needs attention:"));
             Check(ReferenceEquals(pane.Current, lastGood), "invalid intermediate edits preserve the previous preview and show inline guidance");
-            window.Editors["Strength"].Text = "0.31";
+            window.Editors["Strength"].Text = "0.1";
+            window.SettingSliders["Strength"].Value = 0.31;
             PumpUntil(() => pane.Current != null && !ReferenceEquals(pane.Current, lastGood));
-            Check(pane.Current!.Min == expected.Heights.Min(), "auto preview recovers after valid input");
+            Check(pane.Current!.Min == expected.Heights.Min(), "slider edit updates live preview after invalid input");
             window.AutoPreview.IsChecked = false;
             lastGood = pane.Current;
             window.Editors["Strength"].Text = "0";

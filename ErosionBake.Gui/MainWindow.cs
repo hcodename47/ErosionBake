@@ -14,6 +14,7 @@ namespace ErosionBake.Gui;
 internal sealed class MainWindow : Window
 {
     internal readonly Dictionary<string, TextBox> Editors = new();
+    internal readonly Dictionary<string, Slider> SettingSliders = new();
     private readonly TextBox input = new(), output = new(), ridge = new(), threads = new() { Text = "-1", Width = 80 };
     private readonly CheckBox smoothGradients = new()
     {
@@ -71,6 +72,36 @@ internal sealed class MainWindow : Window
     };
     private static readonly string[] ArtistSettings = ["Strength", "Scale", "HeightScale", "Octaves", "GullyWeight", "Detail",
         "RidgeRounding", "CreaseRounding", "HeightOffset", "PreserveExtrema", "Seed", "FadeCenter", "FadeRange"];
+
+    // Useful dragging ranges, independent of the wider limits accepted by Settings and JSON presets.
+    private static readonly Dictionary<string, (double Min, double Max, double Step)> SliderRanges = new()
+    {
+        ["Strength"] = (0, 1, .005),
+        ["Scale"] = (.005, 1, .005),
+        ["HeightScale"] = (.01, 2, .01),
+        ["Octaves"] = (0, 12, 1),
+        ["GullyWeight"] = (0, 1, .01),
+        ["Detail"] = (.1, 4, .05),
+        ["RidgeRounding"] = (0, 1, .01),
+        ["CreaseRounding"] = (0, 1, .01),
+        ["HeightOffset"] = (-1, 1, .01),
+        ["PreserveExtrema"] = (0, 1, .01),
+        ["Seed"] = (0, 10000, 1),
+        ["FadeCenter"] = (0, 1, .01),
+        ["FadeRange"] = (.01, 1, .01),
+        ["Lacunarity"] = (1, 4, .05),
+        ["Gain"] = (0, 1, .01),
+        ["InputRounding"] = (0, 2, .01),
+        ["OctaveRounding"] = (0, 4, .05),
+        ["InputOnset"] = (0, 5, .05),
+        ["OctaveOnset"] = (0, 5, .05),
+        ["RidgeInputOnset"] = (0, 5, .05),
+        ["RidgeOctaveOnset"] = (0, 5, .05),
+        ["AssumedSlope"] = (0, 3, .01),
+        ["AssumedSlopeMix"] = (0, 1, .01),
+        ["CellScale"] = (.05, 3, .01),
+        ["Normalization"] = (0, 1, .01)
+    };
 
     public MainWindow()
     {
@@ -138,7 +169,7 @@ internal sealed class MainWindow : Window
         workers.Children.Add(threads);
         workers.Children.Add(new TextBlock { Text = "  -1 = automatic", VerticalAlignment = VerticalAlignment.Center });
         performance.Children.Add(workers);
-        form.Children.Add(new TextBlock { Text = "Hover over settings for help. Numbers use a decimal point.", TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new(0, 8, 0, 8) });
+        form.Children.Add(new TextBlock { Text = "Hover for help and slider ranges. Type precise values, including values beyond slider ranges. Numbers use a decimal point.", TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new(0, 8, 0, 8) });
         SetSettings(new());
         input.TextChanged += (_, _) => QueuePreview(true);
         threads.TextChanged += (_, _) => QueuePreview();
@@ -182,12 +213,46 @@ internal sealed class MainWindow : Window
     private void AddSetting(Panel panel, PropertyInfo property)
     {
         string label = Regex.Replace(property.Name, "([a-z])([A-Z])", "$1 $2");
-        var row = new DockPanel { Margin = new(0, 3, 12, 3) };
-        row.ToolTip = Hints.GetValueOrDefault(property.Name, property.Name);
-        row.Children.Add(new TextBlock { Text = label, Width = 146, VerticalAlignment = VerticalAlignment.Center });
-        var editor = new TextBox { MinWidth = 90, Padding = new(3), ToolTip = row.ToolTip };
+        var (min, max, step) = SliderRanges[property.Name];
+        var row = new Grid { Margin = new(0, 3, 4, 3) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(115) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 40 });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+        row.ToolTip = Hints.GetValueOrDefault(property.Name, property.Name)
+            + FormattableString.Invariant($"\nSlider: {min} to {max}. Type a value for full precision or a wider range.");
+        row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+        var editor = new TextBox { Padding = new(3), ToolTip = row.ToolTip };
         System.Windows.Automation.AutomationProperties.SetName(editor, label);
-        Editors.Add(property.Name, editor); row.Children.Add(editor);
+        Editors.Add(property.Name, editor); Grid.SetColumn(editor, 2); row.Children.Add(editor);
+        var slider = new Slider { Minimum = min, Maximum = max, TickFrequency = step, SmallChange = step,
+            LargeChange = step * 10, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new(3, 0, 8, 0), ToolTip = row.ToolTip };
+        System.Windows.Automation.AutomationProperties.SetName(slider, label + " slider");
+        SettingSliders.Add(property.Name, slider); Grid.SetColumn(slider, 1); row.Children.Add(slider);
+        bool syncing = false;
+        editor.TextChanged += (_, _) =>
+        {
+            if (syncing) return;
+            bool valid = double.TryParse(editor.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value) && (property.PropertyType != typeof(int) || value == Math.Truncate(value));
+            slider.IsEnabled = valid;
+            if (!valid) return;
+            // The thumb can hit an endpoint without rewriting an imported or precisely typed value.
+            syncing = true;
+            try { slider.Value = Math.Clamp(value, min, max); }
+            finally { syncing = false; }
+        };
+        slider.ValueChanged += (_, _) =>
+        {
+            if (syncing) return;
+            syncing = true;
+            try
+            {
+                double value = Math.Clamp(min + Math.Round((slider.Value - min) / step) * step, min, max);
+                editor.Text = value.ToString("0.######", CultureInfo.InvariantCulture);
+            }
+            finally { syncing = false; }
+        };
         panel.Children.Add(row);
     }
 
