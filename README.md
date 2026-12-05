@@ -1,8 +1,8 @@
 # Heightmap erosion baker
 
-A Windows app and command-line tool that bake the erosion filter from the supplied
-Shadertoy source into a heightmap. It runs on the CPU with multiple workers.
-It requires no GPU, rendering window, Unreal installation, or graphics setup.
+A Windows app and command-line tool that bake the erosion filter into a heightmap. 
+It runs on the CPU with multiple workers.
+It requires no GPU, rendering window, engine installation, or graphics setup.
 Windows image codecs handle image loading and 16-bit encoding.
 
 ## Run the app
