@@ -156,13 +156,14 @@ public static class Filter
 
     public static (float[] Heights, float[]? Ridges) Bake(float[] input, int width, int height,
         Settings s, bool ridges = false, int threads = -1, bool smoothGradients = false,
-        GradientSmoothing? smoothing = null)
+        GradientSmoothing? smoothing = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         s.Validate();
         if (width < 1 || height < 1 || input.Length != checked(width * height))
             throw new ArgumentException("Invalid raster dimensions.");
         if (input.Any(v => !float.IsFinite(v))) throw new ArgumentException("Heightmap contains NaN or infinity.");
-        var parallel = new ParallelOptions { MaxDegreeOfParallelism = threads };
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancellationToken };
         if (smoothGradients)
         {
             smoothing ??= new();
@@ -178,6 +179,7 @@ public static class Filter
             int y0 = Math.Max(y - 1, 0), y1 = Math.Min(y + 1, height - 1);
             for (int x = 0; x < width; x++)
             {
+                if ((x & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
                 int index = y * width + x;
                 if (s.Strength == 0 || s.Octaves == 0)
                 {

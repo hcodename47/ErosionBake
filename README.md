@@ -16,19 +16,20 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
 
 1. Browse for your input heightmap. The app suggests a separate `-eroded.png`
    output beside it, or you can browse to choose your own output file.
-2. Optionally enable **Smooth gradients before erosion** to soften shallow
+2. Expand **Gradient smoothing** and optionally enable **Smooth gradients before erosion** to soften shallow
    height steps from banding. **Smoothing radius** (0–128 pixels) blends wider
    bands as it increases; zero preserves the input. **Edge protection** preserves
    smaller height steps as it increases. Lower it to blend coarser bands, at the
    cost of smoothing intentional terraces. Start at radius 8; try 16–24 for wide
-   bands. **Preview smoothing** compares shaded relief with identical lighting,
-   before erosion; adjust the sliders and preview again as needed.
-   Set **Strength** to zero to bake only the smoothing.
-   Adjust the erosion settings. Each control includes a short explanation;
+   bands. Set **Strength** to zero to preview or bake only the smoothing.
+   Adjust the erosion settings. Hover over each control for an explanation;
    expand **Advanced filter settings** for the remaining shader controls.
 3. Optionally enable a ridge map, or choose **32-bit float TIFF** and a `.tif`
    output to preserve heights outside 0–1.
-4. Click **Preview erosion** to compare the original and the result before saving.
+4. The preview on the right compares the original and the result and updates
+   automatically about half a second after you stop editing. Controls stay
+   editable while it computes; new edits cancel outdated work. Invalid or
+   incomplete values show guidance in the preview without interrupting typing.
    Switch between **Shaded relief** (identical lighting on both sides) and
    **Heightmap** (black–white for heights 0–1). The preview includes enabled
    smoothing and all current erosion settings. It runs at source resolution on
@@ -36,7 +37,7 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
    are reduced to at most 800 pixels per side. Fine details may be hidden at this
    display size. The preview reports the result's height range and pixels outside
    0–1. It saves no files and needs only an input image, without output paths.
-   Close the preview, adjust settings, and preview again as needed.
+   Uncheck **Auto update** to pause, and use **Refresh** for manual updates.
 5. Click **Bake heightmap**. The window stays responsive while baking and shows
    the saved paths, image dimensions, height range, elapsed time, and any clipping.
 
@@ -44,12 +45,17 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
 settings in exactly the CLI format. Smoothing controls are separate from these
 erosion presets and are available in the Windows app. Paths, output format, and CPU workers are
 chosen separately in the app and are not part of these presets. Invalid presets
-are rejected without changing the current controls. **Reset settings** restores
+are rejected without changing the current controls. **Reset** restores
 the filter defaults. Numbers use a decimal point.
+
+The compact controls are grouped into collapsible **Files**, **Erosion settings**,
+**Gradient smoothing**, **Advanced filter settings**, and **CPU workers** sections.
+Drag the divider between settings and preview to resize the panels.
 
 The app asks before replacing existing outputs and prevents the selected input
 and outputs from sharing a path. Output folders must already exist. While a
-bake or preview is running, wait for it to finish before closing the app.
+bake is running, wait for it to finish before closing the app. Closing during a
+preview cancels it.
 
 ## Run from the command line
 

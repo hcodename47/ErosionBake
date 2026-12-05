@@ -9,12 +9,15 @@ internal sealed record ErosionPreview(BitmapSource BeforeRelief, BitmapSource Af
     BitmapSource BeforeHeight, BitmapSource AfterHeight, int Width, int Height, float Min, float Max, long Clipped,
     bool Smoothed)
 {
-    internal static ErosionPreview Create(string path, Settings settings, bool smooth, GradientSmoothing options, int threads)
+    internal static ErosionPreview Create(string path, Settings settings, bool smooth, GradientSmoothing options, int threads,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var image = HeightmapIO.Read(path);
         // Evaluate at source resolution: downsampling before filtering changes slopes and smoothing radius.
         var result = Filter.Bake(image.Pixels, image.Width, image.Height, settings,
-            threads: threads, smoothGradients: smooth, smoothing: options);
+            threads: threads, smoothGradients: smooth, smoothing: options, cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         return new(SmoothingPreview.Relief(image.Pixels, image.Width, image.Height, settings.HeightScale),
             SmoothingPreview.Relief(result.Heights, image.Width, image.Height, settings.HeightScale),
             Heightmap(image.Pixels, image.Width, image.Height), Heightmap(result.Heights, image.Width, image.Height),
@@ -39,59 +42,65 @@ internal sealed record ErosionPreview(BitmapSource BeforeRelief, BitmapSource Af
     }
 }
 
-internal sealed class ErosionPreviewWindow : Window
+internal sealed class ErosionPreviewPane : DockPanel
 {
     internal readonly ComboBox ViewMode = new() { Width = 180, HorizontalAlignment = HorizontalAlignment.Left,
         ItemsSource = new[] { "Shaded relief", "Heightmap" }, SelectedIndex = 0 };
     internal readonly Image Before = new() { Stretch = Stretch.Uniform };
     internal readonly Image After = new() { Stretch = Stretch.Uniform };
 
-    internal ErosionPreviewWindow(ErosionPreview preview)
+    private ErosionPreview? preview;
+    internal ErosionPreview? Current => preview;
+    internal string Status => summary.Text;
+    private readonly TextBlock summary = new() { Text = "Choose an input heightmap to see the preview.", TextWrapping = TextWrapping.Wrap, Margin = new(0, 6, 0, 10) };
+    internal readonly TextBlock Details = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 10, 0, 0) };
+    private readonly TextBlock afterTitle = new() { Text = "After erosion", Margin = new(0, 0, 0, 8) };
+
+    internal ErosionPreviewPane()
     {
-        Title = "Erosion preview";
-        Width = 1100; Height = 700; MinWidth = 540; MinHeight = 350;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        FontFamily = new FontFamily("Segoe UI"); FontSize = 14;
-        Background = new SolidColorBrush(Color.FromRgb(246, 247, 249));
-        var root = new DockPanel { Margin = new Thickness(20), Background = Background };
-        Content = root;
         var header = new StackPanel();
-        DockPanel.SetDock(header, Dock.Top); root.Children.Add(header);
-        header.Children.Add(new TextBlock { Text = "Erosion preview", FontSize = 24, FontWeight = FontWeights.SemiBold });
-        header.Children.Add(new TextBlock
-        {
-            Text = $"{preview.Width} × {preview.Height} · current settings at source resolution · no files saved",
-            Margin = new Thickness(0, 6, 0, 12), TextWrapping = TextWrapping.Wrap
-        });
+        DockPanel.SetDock(header, Dock.Top); Children.Add(header);
+        header.Children.Add(new TextBlock { Text = "Erosion preview", FontSize = 18, FontWeight = FontWeights.SemiBold });
+        header.Children.Add(summary);
         System.Windows.Automation.AutomationProperties.SetName(ViewMode, "Preview view");
         header.Children.Add(ViewMode);
-        var details = new TextBlock
-        {
-            Text = $"Result height range: {preview.Min:G6} to {preview.Max:G6}. "
-                + (preview.Clipped > 0 ? $"{preview.Clipped:N0} pixels outside 0–1; 16-bit output clamps these. Float TIFF preserves them.\n" : "\n")
-                + "Relief uses identical lighting and Height scale. Heightmap displays 0–1 as black–white, clamped without contrast stretching. Display limited to 800 px; fine details may be hidden.",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0)
-        };
-        DockPanel.SetDock(details, Dock.Bottom); root.Children.Add(details);
-        var images = new Grid { Margin = new Thickness(0, 16, 0, 0) };
+        DockPanel.SetDock(Details, Dock.Bottom); Children.Add(Details);
+        var images = new Grid { Margin = new Thickness(0, 12, 0, 0) };
         images.ColumnDefinitions.Add(new ColumnDefinition()); images.ColumnDefinitions.Add(new ColumnDefinition());
-        void Add(string label, Image image, int column)
+        void Add(TextBlock title, Image image, int column)
         {
             var section = new DockPanel { Margin = new Thickness(6) };
-            var title = new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 12) };
             DockPanel.SetDock(title, Dock.Top); section.Children.Add(title);
             section.Children.Add(new Border { Background = Brushes.DarkSlateGray, Child = image });
             Grid.SetColumn(section, column); images.Children.Add(section);
         }
-        Add("Original", Before, 0);
-        Add(preview.Smoothed ? "After smoothing + erosion" : "After erosion", After, 1);
-        root.Children.Add(images);
-        void UpdateView()
-        {
-            Before.Source = ViewMode.SelectedIndex == 0 ? preview.BeforeRelief : preview.BeforeHeight;
-            After.Source = ViewMode.SelectedIndex == 0 ? preview.AfterRelief : preview.AfterHeight;
-        }
+        Add(new TextBlock { Text = "Original", Margin = new(0, 0, 0, 8) }, Before, 0);
+        Add(afterTitle, After, 1);
+        Children.Add(images);
         ViewMode.SelectionChanged += (_, _) => UpdateView();
         UpdateView();
+    }
+
+    internal void SetPreview(ErosionPreview value)
+    {
+        preview = value;
+        summary.Text = $"{value.Width} × {value.Height} · source resolution · no files saved";
+        afterTitle.Text = value.Smoothed ? "After smoothing + erosion" : "After erosion";
+        Details.Text = $"Height range: {value.Min:G6} to {value.Max:G6}. "
+            + (value.Clipped > 0 ? $"{value.Clipped:N0} pixels outside 0–1; use float TIFF to preserve them.\n" : "\n")
+            + "Identical relief lighting. Heightmap: 0–1 = black–white. Display limited to 800 px; fine details may be hidden.";
+        UpdateView();
+    }
+
+    internal void SetStatus(string text, bool clear = false)
+    {
+        summary.Text = text;
+        if (clear) { preview = null; Details.Text = ""; UpdateView(); }
+    }
+
+    private void UpdateView()
+    {
+        Before.Source = ViewMode.SelectedIndex == 0 ? preview?.BeforeRelief : preview?.BeforeHeight;
+        After.Source = ViewMode.SelectedIndex == 0 ? preview?.AfterRelief : preview?.AfterHeight;
     }
 }

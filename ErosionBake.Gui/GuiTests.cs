@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace ErosionBake.Gui;
 
@@ -9,6 +10,18 @@ internal static class GuiTests
 {
     public static void Run(string? screenshot = null)
     {
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        static void PumpUntil(Func<bool> done)
+        {
+            var frame = new DispatcherFrame();
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+            timer.Tick += (_, _) => { if (done() || DateTime.UtcNow >= deadline) frame.Continue = false; };
+            timer.Start();
+            try { Dispatcher.PushFrame(frame); }
+            finally { timer.Stop(); }
+            if (!done()) throw new Exception("GUI self-test timed out waiting for live preview.");
+        }
         static void Check(bool condition, string message)
         {
             if (!condition) throw new Exception("GUI self-test failed: " + message);
@@ -37,10 +50,10 @@ internal static class GuiTests
             if (screenshot != null)
             {
                 var content = (FrameworkElement)window.Content;
-                content.Measure(new Size(812, 812));
-                content.Arrange(new Rect(0, 0, 812, 812));
+                content.Measure(new Size(1232, 732));
+                content.Arrange(new Rect(0, 0, 1232, 732));
                 content.UpdateLayout();
-                var bitmap = new RenderTargetBitmap(812, 812, 96, 96, PixelFormats.Pbgra32);
+                var bitmap = new RenderTargetBitmap(1232, 732, 96, 96, PixelFormats.Pbgra32);
                 bitmap.Render(content);
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));
@@ -151,27 +164,73 @@ internal static class GuiTests
             Check(Directory.GetFiles(directory).Order().SequenceEqual(filesBefore) && File.ReadAllBytes(input).SequenceEqual(original),
                 "erosion preview creates no files and preserves source");
             Reject(() => BakeRequest.ParseThreads("0"), "preview rejects invalid workers");
-            var previewWindow = new ErosionPreviewWindow(erosionPreview);
-            try
+            var pane = window.Preview;
+            pane.SetPreview(erosionPreview);
+            Check(ReferenceEquals(pane.After.Source, erosionPreview.AfterRelief), "preview opens in shaded relief mode");
+            pane.ViewMode.SelectedIndex = 1;
+            Check(ReferenceEquals(pane.Before.Source, erosionPreview.BeforeHeight)
+                && ReferenceEquals(pane.After.Source, erosionPreview.AfterHeight), "view selector switches both images together");
+            pane.ViewMode.SelectedIndex = 0;
+            window.SetSettings(custom);
+            window.InputEditor.Text = input;
+            var pending = window.RefreshPreviewAsync();
+            Check(window.Editors["Strength"].IsEnabled, "settings remain editable while preview computes");
+            window.Editors["Strength"].Text = "0";
+            PumpUntil(() => pending.IsCompleted);
+            pending.GetAwaiter().GetResult();
+            Check(!ReferenceEquals(pane.Current, erosionPreview), "changing the source clears the previous images");
+            Check(pane.Current == null, "superseded preview does not publish an outdated result");
+            PumpUntil(() => pane.Current != null);
+            Check(pane.Current!.Min == source.Pixels.Min() && pane.Current.Max == source.Pixels.Max(),
+                "debounced auto update uses latest edited settings");
+            var lastGood = pane.Current;
+            window.Editors["Strength"].Text = "";
+            PumpUntil(() => pane.Status.StartsWith("Preview needs attention:"));
+            Check(ReferenceEquals(pane.Current, lastGood), "invalid intermediate edits preserve the previous preview and show inline guidance");
+            window.Editors["Strength"].Text = "0.31";
+            PumpUntil(() => pane.Current != null && !ReferenceEquals(pane.Current, lastGood));
+            Check(pane.Current!.Min == expected.Heights.Min(), "auto preview recovers after valid input");
+            window.AutoPreview.IsChecked = false;
+            lastGood = pane.Current;
+            window.Editors["Strength"].Text = "0";
+            Check(pane.Status.StartsWith("Auto update paused") && ReferenceEquals(lastGood, pane.Current),
+                "paused auto update retains current preview while editing");
+            pending = window.RefreshPreviewAsync();
+            PumpUntil(() => pending.IsCompleted);
+            pending.GetAwaiter().GetResult();
+            Check(pane.Current!.Min == source.Pixels.Min(), "manual refresh works while auto update is paused");
+            window.AutoPreview.IsChecked = true;
+            using (var canceled = new CancellationTokenSource())
             {
-                Check(ReferenceEquals(previewWindow.After.Source, erosionPreview.AfterRelief), "preview opens in shaded relief mode");
-                previewWindow.ViewMode.SelectedIndex = 1;
-                Check(ReferenceEquals(previewWindow.Before.Source, erosionPreview.BeforeHeight)
-                    && ReferenceEquals(previewWindow.After.Source, erosionPreview.AfterHeight), "view selector switches both images together");
-                previewWindow.ViewMode.SelectedIndex = 0;
-                if (screenshot != null)
+                canceled.Cancel();
+                try
                 {
-                    var content = (FrameworkElement)previewWindow.Content;
-                    content.Measure(new Size(1060, 640)); content.Arrange(new Rect(0, 0, 1060, 640)); content.UpdateLayout();
-                    var bitmap = new RenderTargetBitmap(1060, 640, 96, 96, PixelFormats.Pbgra32);
-                    bitmap.Render(content);
-                    var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                    using var stream = File.Create(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(screenshot))!,
-                        Path.GetFileNameWithoutExtension(screenshot) + "-preview.png"));
-                    encoder.Save(stream);
+                    Filter.Bake(pixels, 7, 5, custom, cancellationToken: canceled.Token);
+                    throw new Exception("Canceled filter accepted work.");
                 }
+                catch (OperationCanceledException) { }
             }
-            finally { previewWindow.Close(); }
+            if (screenshot != null)
+            {
+                string terrainPath = Path.Combine(directory, "preview-terrain.tif");
+                float[] terrain = Enumerable.Range(0, 256 * 192).Select(i =>
+                {
+                    double x = (i % 256 - 128) / 80.0, y = (i / 256 - 96) / 65.0;
+                    return (float)(0.15 + 0.65 * Math.Exp(-x * x - y * y) + 0.07 * Math.Sin(x * 4 + y * 3));
+                }).ToArray();
+                HeightmapIO.Write(terrainPath, terrain, 256, 192, true);
+                window.SetSettings(new());
+                window.InputEditor.Text = terrainPath;
+                PumpUntil(() => pane.Current?.Width == 256);
+                var content = (FrameworkElement)window.Content;
+                content.Measure(new Size(1232, 732)); content.Arrange(new Rect(0, 0, 1232, 732)); content.UpdateLayout();
+                var bitmap = new RenderTargetBitmap(1232, 732, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(content);
+                var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var stream = File.Create(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(screenshot))!,
+                    Path.GetFileNameWithoutExtension(screenshot) + "-preview.png"));
+                encoder.Save(stream);
+            }
             foreach (var (width, height) in new[] { (1, 1), (1, 13), (17, 1), (7, 5) })
             {
                 var constant = Enumerable.Repeat(0.3f, width * height).ToArray();

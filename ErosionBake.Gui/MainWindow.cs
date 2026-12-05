@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace ErosionBake.Gui;
@@ -26,6 +27,15 @@ internal sealed class MainWindow : Window
     private readonly TextBlock status = new() { Text = "Choose an input heightmap and an output file to begin.", TextWrapping = TextWrapping.Wrap };
     private readonly ProgressBar progress = new() { Height = 5, Margin = new(0, 10, 0, 10), Visibility = Visibility.Collapsed };
     private bool busy;
+    internal readonly ErosionPreviewPane Preview = new();
+    internal TextBox InputEditor => input;
+    internal CheckBox AutoPreview => autoPreview;
+    private readonly DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(450) };
+    private CancellationTokenSource? previewCancellation;
+    private Task previewTask = Task.CompletedTask;
+    private bool previewRunning, closed, forceRefresh;
+    private long previewVersion;
+    private readonly CheckBox autoPreview = new() { Content = "Auto update", IsChecked = true, VerticalAlignment = VerticalAlignment.Center };
     internal readonly Slider SmoothingRadius = new() { Minimum = 0, Maximum = 128, Value = 8, TickFrequency = 1, IsSnapToTickEnabled = true };
     internal readonly Slider EdgeProtection = new() { Minimum = 0, Maximum = 100, Value = 100 * (1 - Math.Log2(4) / 6), TickFrequency = 1 };
     private const string OutputFilter = "16-bit PNG (*.png)|*.png|TIFF (*.tif;*.tiff)|*.tif;*.tiff";
@@ -65,89 +75,119 @@ internal sealed class MainWindow : Window
     public MainWindow()
     {
         Title = "Erosion Bake";
-        Width = 860; Height = 880; MinWidth = 650; MinHeight = 500;
+        Width = 1280; Height = 820; MinWidth = 900; MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        FontFamily = new FontFamily("Segoe UI"); FontSize = 14;
+        FontFamily = new FontFamily("Segoe UI"); FontSize = 12;
         Background = new SolidColorBrush(Color.FromRgb(246, 247, 249));
-        var root = new DockPanel { Margin = new Thickness(24), Background = Background };
+        var root = new DockPanel { Margin = new Thickness(12), Background = Background };
         Content = root;
-        var footer = new StackPanel { Margin = new(0, 16, 0, 0) };
+        var footer = new DockPanel { Margin = new(0, 8, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
         var bake = Button("Bake heightmap", async () => await BakeAsync());
         bake.HorizontalAlignment = HorizontalAlignment.Right; bake.FontWeight = FontWeights.SemiBold;
-        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(Button("Preview erosion", async () => await PreviewErosionAsync()));
-        actions.Children.Add(bake);
-        footer.Children.Add(actions); footer.Children.Add(progress); footer.Children.Add(status);
-        root.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        form.Children.Add(new TextBlock { Text = "Heightmap erosion baker", FontSize = 27, FontWeight = FontWeights.SemiBold });
-        form.Children.Add(new TextBlock { Text = "Choose a painted heightmap, adjust the look, and bake. Your input stays safe.", Margin = new(0, 4, 0, 18), TextWrapping = TextWrapping.Wrap });
-        AddPath("Input heightmap", input, BrowseInput);
-        form.Children.Add(smoothGradients);
+        DockPanel.SetDock(bake, Dock.Right); footer.Children.Add(bake);
+        var feedback = new StackPanel(); feedback.Children.Add(progress); feedback.Children.Add(status); footer.Children.Add(feedback);
+        var heading = new TextBlock { Text = "Heightmap erosion baker", FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new(0, 0, 0, 12) };
+        DockPanel.SetDock(heading, Dock.Top); root.Children.Add(heading);
+        var layout = new Grid();
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(380), MinWidth = 300 });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 340 });
+        root.Children.Add(layout);
+        layout.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        var splitter = new GridSplitter { Width = 4, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Stretch, Background = Brushes.LightGray };
+        Grid.SetColumn(splitter, 1); layout.Children.Add(splitter);
+        var previewArea = new DockPanel { Margin = new(8, 0, 0, 0) };
+        Grid.SetColumn(previewArea, 2); layout.Children.Add(previewArea);
+        var previewTools = new WrapPanel { Margin = new(0, 0, 0, 10) };
+        previewTools.Children.Add(autoPreview);
+        previewTools.Children.Add(Button("Refresh", () => { QueuePreview(); forceRefresh = true; previewTimer.Stop(); StartPreview(); }));
+        DockPanel.SetDock(previewTools, Dock.Top); previewArea.Children.Add(previewTools);
+        previewArea.Children.Add(Preview);
+        var files = Section("Files", true);
+        AddPath(files, "Input heightmap", input, BrowseInput);
+        AddPath(files, "Eroded heightmap", output, () => BrowseOutput(output, floatOutput.IsChecked == true));
+        files.Children.Add(floatOutput);
+        files.Children.Add(ridgeEnabled);
+        AddPath(files, "Ridge map", ridge, () => BrowseOutput(ridge, false));
+        ridge.IsEnabled = false;
+        ridgeEnabled.Checked += (_, _) => ridge.IsEnabled = true;
+        ridgeEnabled.Unchecked += (_, _) => ridge.IsEnabled = false;
+        var toolbar = new WrapPanel { Margin = new(0, 8, 0, 4) };
+        toolbar.Children.Add(Button("Import JSON…", Import));
+        toolbar.Children.Add(Button("Export JSON…", Export));
+        toolbar.Children.Add(Button("Reset", () => { SetSettings(new()); SmoothingRadius.Value = 8;
+            EdgeProtection.Value = 100 * (1 - Math.Log2(4) / 6); smoothGradients.IsChecked = false; status.Text = "Default settings restored."; }));
+        form.Children.Add(toolbar);
+        var main = Section("Erosion settings", true);
+        foreach (var name in ArtistSettings) AddSetting(main, typeof(Settings).GetProperty(name)!);
+        var smoothingSection = Section("Gradient smoothing", false);
+        smoothingSection.Children.Add(smoothGradients);
         var smoothingControls = new StackPanel { Margin = new(0, 0, 0, 8), IsEnabled = false };
         AddSlider(smoothingControls, "Smoothing radius", SmoothingRadius, v => $"{v:F0} px",
             "Wider radii blend wider bands and soften more terrain detail. Zero preserves the input.");
         AddSlider(smoothingControls, "Edge protection", EdgeProtection, v => $"{v:F0}%",
             "Higher values preserve smaller height steps. Lower values blend larger bands and intentional terraces.");
-        smoothingControls.Children.Add(Button("Preview smoothing", async () => await PreviewSmoothingAsync()));
-        form.Children.Add(smoothingControls);
+        smoothingSection.Children.Add(smoothingControls);
         smoothGradients.Checked += (_, _) => smoothingControls.IsEnabled = true;
         smoothGradients.Unchecked += (_, _) => smoothingControls.IsEnabled = false;
-        AddPath("Eroded heightmap", output, () => BrowseOutput(output, floatOutput.IsChecked == true));
-        form.Children.Add(floatOutput);
-        form.Children.Add(ridgeEnabled);
-        AddPath("Ridge map", ridge, () => BrowseOutput(ridge, false));
-        ridge.IsEnabled = false;
-        ridgeEnabled.Checked += (_, _) => ridge.IsEnabled = true;
-        ridgeEnabled.Unchecked += (_, _) => ridge.IsEnabled = false;
-        form.Children.Add(new TextBlock { Text = "Output: 16-bit PNG/TIFF by default. Float output requires .tif or .tiff. Existing files require confirmation.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 6, 0, 12) });
-        var toolbar = new WrapPanel();
-        toolbar.Children.Add(Button("Import JSON…", Import));
-        toolbar.Children.Add(Button("Export JSON…", Export));
-        toolbar.Children.Add(Button("Reset settings", () => { SetSettings(new()); SmoothingRadius.Value = 8;
-            EdgeProtection.Value = 100 * (1 - Math.Log2(4) / 6); smoothGradients.IsChecked = false; status.Text = "Default settings restored."; }));
-        form.Children.Add(toolbar);
-        form.Children.Add(new TextBlock { Text = "Erosion settings", FontSize = 19, FontWeight = FontWeights.SemiBold, Margin = new(0, 14, 0, 8) });
-        var main = new StackPanel(); form.Children.Add(main);
-        var advanced = new StackPanel();
-        foreach (var name in ArtistSettings) AddSetting(main, typeof(Settings).GetProperty(name)!);
+        var advanced = Section("Advanced filter settings", false);
         foreach (var property in typeof(Settings).GetProperties().Where(p => !ArtistSettings.Contains(p.Name))) AddSetting(advanced, property);
-        form.Children.Add(new Expander { Header = "Advanced filter settings", Content = advanced, Margin = new(0, 14, 0, 12) });
+        var performance = Section("CPU workers", false);
         var workers = new StackPanel { Orientation = Orientation.Horizontal };
-        workers.Children.Add(new TextBlock { Text = "CPU workers", Width = 180, VerticalAlignment = VerticalAlignment.Center });
         workers.Children.Add(threads);
-        workers.Children.Add(new TextBlock { Text = "  -1 = automatic; otherwise a positive whole number", FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
-        form.Children.Add(workers);
-        form.Children.Add(new TextBlock { Text = "Numbers use a decimal point. JSON presets contain filter settings only; paths and CPU workers stay in this window.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new(0, 12, 0, 8) });
+        workers.Children.Add(new TextBlock { Text = "  -1 = automatic", VerticalAlignment = VerticalAlignment.Center });
+        performance.Children.Add(workers);
+        form.Children.Add(new TextBlock { Text = "Hover over settings for help. Numbers use a decimal point.", TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new(0, 8, 0, 8) });
         SetSettings(new());
+        input.TextChanged += (_, _) => QueuePreview(true);
+        threads.TextChanged += (_, _) => QueuePreview();
+        foreach (var editor in Editors.Values) editor.TextChanged += (_, _) => QueuePreview();
+        SmoothingRadius.ValueChanged += (_, _) => QueuePreview();
+        EdgeProtection.ValueChanged += (_, _) => QueuePreview();
+        smoothGradients.Checked += (_, _) => QueuePreview();
+        smoothGradients.Unchecked += (_, _) => QueuePreview();
+        autoPreview.Checked += (_, _) => QueuePreview();
+        autoPreview.Unchecked += (_, _) => { forceRefresh = false; previewTimer.Stop(); previewVersion++; previewCancellation?.Cancel(); Preview.SetStatus("Auto update paused. Click Refresh to update."); };
+        previewTimer.Tick += (_, _) => { previewTimer.Stop(); StartPreview(); };
+        Loaded += (_, _) => QueuePreview();
+        Closed += (_, _) => { closed = true; previewTimer.Stop(); previewVersion++; previewCancellation?.Cancel(); };
         Closing += (_, e) => { if (busy) { e.Cancel = true; status.Text = "Processing in progress. Please wait until it finishes before closing."; } };
+    }
+
+    private StackPanel Section(string title, bool expanded)
+    {
+        var panel = new StackPanel { Margin = new(4, 6, 8, 8) };
+        form.Children.Add(new Expander { Header = title, IsExpanded = expanded, Content = panel,
+            FontSize = 12, Margin = new(0, 4, 0, 4), Padding = new(2), HorizontalContentAlignment = HorizontalAlignment.Stretch });
+        return panel;
     }
 
     private static Button Button(string label, Action action)
     {
-        var button = new Button { Content = label, Padding = new(14, 7, 14, 7), Margin = new(0, 0, 8, 0) };
+        var button = new Button { Content = label, Padding = new(8, 4, 8, 4), Margin = new(4, 0, 4, 0), FontSize = 12 };
         button.Click += (_, _) => action();
         return button;
     }
 
-    private void AddPath(string label, TextBox box, Action browse)
+    private void AddPath(Panel panel, string label, TextBox box, Action browse)
     {
-        form.Children.Add(new TextBlock { Text = label, Margin = new(0, 6, 0, 4) });
+        panel.Children.Add(new TextBlock { Text = label, Margin = new(0, 4, 0, 3) });
         var row = new DockPanel();
         var button = Button("Browse…", browse); DockPanel.SetDock(button, Dock.Right);
-        row.Children.Add(button); box.MinWidth = 150; box.Padding = new(5); box.Margin = new(0, 0, 8, 0); row.Children.Add(box);
-        form.Children.Add(row);
+        row.Children.Add(button); box.MinWidth = 80; box.Padding = new(3); box.ToolTip = label; row.Children.Add(box);
+        panel.Children.Add(row);
     }
 
     private void AddSetting(Panel panel, PropertyInfo property)
     {
         string label = Regex.Replace(property.Name, "([a-z])([A-Z])", "$1 $2");
         var row = new DockPanel { Margin = new(0, 3, 12, 3) };
-        row.Children.Add(new TextBlock { Text = label, Width = 180, VerticalAlignment = VerticalAlignment.Center });
-        var editor = new TextBox { Width = 110, Padding = new(4), ToolTip = Hints.GetValueOrDefault(property.Name, property.Name) };
+        row.ToolTip = Hints.GetValueOrDefault(property.Name, property.Name);
+        row.Children.Add(new TextBlock { Text = label, Width = 146, VerticalAlignment = VerticalAlignment.Center });
+        var editor = new TextBox { MinWidth = 90, Padding = new(3), ToolTip = row.ToolTip };
         System.Windows.Automation.AutomationProperties.SetName(editor, label);
         Editors.Add(property.Name, editor); row.Children.Add(editor);
-        row.Children.Add(new TextBlock { Text = Hints.GetValueOrDefault(property.Name), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(row);
     }
 
@@ -220,6 +260,8 @@ internal sealed class MainWindow : Window
             var existing = new[] { request.Output, request.Ridge }.Where(p => p != null && File.Exists(p)).ToArray();
             if (existing.Length > 0 && MessageBox.Show(this, "Replace these existing files?\n\n" + string.Join("\n", existing), "Replace output files", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             busy = true; form.IsEnabled = false; progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;
+            previewTimer.Stop(); previewVersion++; previewCancellation?.Cancel();
+            await previewTask;
             status.Text = "Baking on CPU… Large images and more octaves take longer.";
             var watch = Stopwatch.StartNew();
             var result = await Task.Run(() => request.Run(settings));
@@ -228,7 +270,7 @@ internal sealed class MainWindow : Window
                 + (result.Clipped > 0 ? $"\nClamped {result.Clipped:N0} pixels to 0–1. Choose float TIFF to preserve the full height range." : "");
         }
         catch (Exception e) { ShowError(e); }
-        finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; }
+        finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; QueuePreview(); }
     }
 
     private void ShowError(Exception e)
@@ -247,57 +289,68 @@ internal sealed class MainWindow : Window
     private static void AddSlider(Panel panel, string label, Slider slider, Func<double, string> format, string hint)
     {
         var row = new DockPanel { Margin = new(0, 4, 8, 4) };
-        row.Children.Add(new TextBlock { Text = label, Width = 180, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = label, Width = 115, VerticalAlignment = VerticalAlignment.Center });
         var value = new TextBlock { Width = 65, TextAlignment = TextAlignment.Right, Text = format(slider.Value) };
         DockPanel.SetDock(value, Dock.Right); row.Children.Add(value);
         slider.ToolTip = hint;
         System.Windows.Automation.AutomationProperties.SetName(slider, label);
         slider.ValueChanged += (_, _) => value.Text = format(slider.Value);
         row.Children.Add(slider); panel.Children.Add(row);
-        panel.Children.Add(new TextBlock { Text = hint, FontSize = 12, TextWrapping = TextWrapping.Wrap });
     }
 
-    private async Task PreviewSmoothingAsync()
+    private void QueuePreview(bool clear = false)
     {
-        if (busy) return;
-        try
-        {
-            string path = Path.GetFullPath(input.Text.Trim());
-            var options = ReadSmoothing();
-            double heightScale = ReadSettings().HeightScale;
-            busy = true; form.IsEnabled = false;
-            progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;
-            status.Text = "Preparing shaded smoothing preview…";
-            var previews = await Task.Run(() => SmoothingPreview.Create(path, options, heightScale));
-            SmoothingPreview.Show(this, previews.Before, previews.After, options.Radius);
-            status.Text = "Preview finished. Adjust the sliders and preview again, or bake the heightmap.";
-        }
-        catch (Exception e) { ShowError(e); }
-        finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; }
+        previewVersion++;
+        previewCancellation?.Cancel();
+        previewTimer.Stop();
+        if (closed) return;
+        Preview.SetStatus(string.IsNullOrWhiteSpace(input.Text) ? "Choose an input heightmap to see the preview."
+            : autoPreview.IsChecked == true ? "Settings changed — waiting to update…" : "Auto update paused. Click Refresh to update.", clear);
+        if (!busy && autoPreview.IsChecked == true) previewTimer.Start();
     }
 
-    private async Task PreviewErosionAsync()
+    private void StartPreview()
     {
-        if (busy) return;
+        if (!previewRunning) previewTask = RefreshPreviewAsync();
+    }
+
+    internal async Task RefreshPreviewAsync()
+    {
+        if (busy || previewRunning || closed) return;
+        previewTimer.Stop();
+        forceRefresh = false;
+        long version = previewVersion;
+        using var cancellation = new CancellationTokenSource();
+        previewCancellation = cancellation;
+        previewRunning = true;
         try
         {
+            string path = input.Text.Trim();
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                Preview.SetStatus("Choose an input heightmap to see the preview.", true);
+                return;
+            }
+            if (!File.Exists(path)) throw new ArgumentException("Choose an existing input heightmap to preview.");
             var settings = ReadSettings();
             var options = ReadSmoothing();
             bool smooth = smoothGradients.IsChecked == true;
             int workers = BakeRequest.ParseThreads(threads.Text);
-            string path = input.Text.Trim();
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                throw new ArgumentException("Choose an existing input heightmap to preview.");
-            busy = true; form.IsEnabled = false;
-            progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;
-            status.Text = "Preparing erosion preview on CPU at source resolution… Large images and more octaves take longer.";
-            var watch = Stopwatch.StartNew();
-            var preview = await Task.Run(() => ErosionPreview.Create(path, settings, smooth, options, workers));
-            var elapsed = watch.Elapsed.TotalSeconds;
-            new ErosionPreviewWindow(preview) { Owner = this }.ShowDialog();
-            status.Text = $"Preview finished in {elapsed:F1}s. No files saved. Adjust settings and preview again, or bake the heightmap.";
+            Preview.SetStatus("Updating at source resolution… You can keep editing.");
+            var preview = await Task.Run(() => ErosionPreview.Create(path, settings, smooth, options, workers, cancellation.Token));
+            if (version == previewVersion && !closed && !cancellation.IsCancellationRequested) Preview.SetPreview(preview);
         }
-        catch (Exception e) { ShowError(e); }
-        finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            if (version == previewVersion && !closed)
+                Preview.SetStatus("Preview needs attention: " + (e is AggregateException a ? a.Flatten().InnerExceptions[0].Message : e.Message));
+        }
+        finally
+        {
+            previewRunning = false;
+            previewCancellation = null;
+            if (version != previewVersion && !closed && !busy && (autoPreview.IsChecked == true || forceRefresh)) previewTimer.Start();
+        }
     }
 }

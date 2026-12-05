@@ -1,5 +1,3 @@
-using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -38,20 +36,4 @@ internal static class SmoothingPreview
         bitmap.Freeze(); return bitmap;
     }
 
-    internal static void Show(Window owner, BitmapSource before, BitmapSource after, int radius)
-    {
-        var panel = new Grid { Margin = new Thickness(16) };
-        panel.ColumnDefinitions.Add(new ColumnDefinition()); panel.ColumnDefinitions.Add(new ColumnDefinition());
-        void Add(string label, BitmapSource bitmap, int column)
-        {
-            var section = new DockPanel { Margin = new Thickness(6) };
-            var title = new TextBlock { Text = label, Margin = new Thickness(0, 0, 0, 12) };
-            DockPanel.SetDock(title, Dock.Top); section.Children.Add(title);
-            section.Children.Add(new Image { Source = bitmap, Stretch = Stretch.Uniform });
-            Grid.SetColumn(section, column); panel.Children.Add(section);
-        }
-        Add("Original · shaded relief", before, 0); Add($"Smoothed · {radius} px radius · erosion disabled", after, 1);
-        new Window { Owner = owner, Title = "Smoothing preview — identical lighting", Width = 1100, Height = 650,
-            MinWidth = 500, MinHeight = 300, Content = panel, WindowStartupLocation = WindowStartupLocation.CenterOwner }.ShowDialog();
-    }
 }
