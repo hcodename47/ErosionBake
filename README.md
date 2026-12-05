@@ -28,7 +28,16 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
    expand **Advanced filter settings** for the remaining shader controls.
 3. Optionally enable a ridge map, or choose **32-bit float TIFF** and a `.tif`
    output to preserve heights outside 0–1.
-4. Click **Bake heightmap**. The window stays responsive while baking and shows
+4. Click **Preview erosion** to compare the original and the result before saving.
+   Switch between **Shaded relief** (identical lighting on both sides) and
+   **Heightmap** (black–white for heights 0–1). The preview includes enabled
+   smoothing and all current erosion settings. It runs at source resolution on
+   the CPU, so large maps take about as long as a bake; only the displayed images
+   are reduced to at most 800 pixels per side. Fine details may be hidden at this
+   display size. The preview reports the result's height range and pixels outside
+   0–1. It saves no files and needs only an input image, without output paths.
+   Close the preview, adjust settings, and preview again as needed.
+5. Click **Bake heightmap**. The window stays responsive while baking and shows
    the saved paths, image dimensions, height range, elapsed time, and any clipping.
 
 **Import JSON** loads existing CLI presets. **Export JSON** saves all 25 filter
@@ -40,7 +49,7 @@ the filter defaults. Numbers use a decimal point.
 
 The app asks before replacing existing outputs and prevents the selected input
 and outputs from sharing a path. Output folders must already exist. While a
-bake is running, wait for it to finish before closing the app.
+bake or preview is running, wait for it to finish before closing the app.
 
 ## Run from the command line
 

@@ -75,7 +75,10 @@ internal sealed class MainWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom); root.Children.Add(footer);
         var bake = Button("Bake heightmap", async () => await BakeAsync());
         bake.HorizontalAlignment = HorizontalAlignment.Right; bake.FontWeight = FontWeights.SemiBold;
-        footer.Children.Add(bake); footer.Children.Add(progress); footer.Children.Add(status);
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        actions.Children.Add(Button("Preview erosion", async () => await PreviewErosionAsync()));
+        actions.Children.Add(bake);
+        footer.Children.Add(actions); footer.Children.Add(progress); footer.Children.Add(status);
         root.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         form.Children.Add(new TextBlock { Text = "Heightmap erosion baker", FontSize = 27, FontWeight = FontWeights.SemiBold });
         form.Children.Add(new TextBlock { Text = "Choose a painted heightmap, adjust the look, and bake. Your input stays safe.", Margin = new(0, 4, 0, 18), TextWrapping = TextWrapping.Wrap });
@@ -117,7 +120,7 @@ internal sealed class MainWindow : Window
         form.Children.Add(workers);
         form.Children.Add(new TextBlock { Text = "Numbers use a decimal point. JSON presets contain filter settings only; paths and CPU workers stay in this window.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new(0, 12, 0, 8) });
         SetSettings(new());
-        Closing += (_, e) => { if (busy) { e.Cancel = true; status.Text = "Bake in progress. Please wait until it finishes before closing."; } };
+        Closing += (_, e) => { if (busy) { e.Cancel = true; status.Text = "Processing in progress. Please wait until it finishes before closing."; } };
     }
 
     private static Button Button(string label, Action action)
@@ -268,6 +271,31 @@ internal sealed class MainWindow : Window
             var previews = await Task.Run(() => SmoothingPreview.Create(path, options, heightScale));
             SmoothingPreview.Show(this, previews.Before, previews.After, options.Radius);
             status.Text = "Preview finished. Adjust the sliders and preview again, or bake the heightmap.";
+        }
+        catch (Exception e) { ShowError(e); }
+        finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; }
+    }
+
+    private async Task PreviewErosionAsync()
+    {
+        if (busy) return;
+        try
+        {
+            var settings = ReadSettings();
+            var options = ReadSmoothing();
+            bool smooth = smoothGradients.IsChecked == true;
+            int workers = BakeRequest.ParseThreads(threads.Text);
+            string path = input.Text.Trim();
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                throw new ArgumentException("Choose an existing input heightmap to preview.");
+            busy = true; form.IsEnabled = false;
+            progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;
+            status.Text = "Preparing erosion preview on CPU at source resolution… Large images and more octaves take longer.";
+            var watch = Stopwatch.StartNew();
+            var preview = await Task.Run(() => ErosionPreview.Create(path, settings, smooth, options, workers));
+            var elapsed = watch.Elapsed.TotalSeconds;
+            new ErosionPreviewWindow(preview) { Owner = this }.ShowDialog();
+            status.Text = $"Preview finished in {elapsed:F1}s. No files saved. Adjust settings and preview again, or bake the heightmap.";
         }
         catch (Exception e) { ShowError(e); }
         finally { busy = false; form.IsEnabled = true; progress.IsIndeterminate = false; progress.Visibility = Visibility.Collapsed; }

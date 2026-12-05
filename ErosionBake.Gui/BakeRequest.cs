@@ -19,11 +19,17 @@ internal sealed record BakeRequest(string Input, string Output, string? Ridge, b
             throw new ArgumentException("Input, eroded heightmap and ridge map must have distinct paths.");
         ValidateOutput(output, floating);
         if (ridge != null) ValidateOutput(ridge, false);
-        if (!int.TryParse(threads.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int workers) || workers != -1 && workers < 1)
-            throw new ArgumentException("CPU workers must be -1 (automatic) or a positive whole number.");
+        int workers = ParseThreads(threads);
         smoothing ??= new();
         smoothing.Validate();
         return new(input, output, ridge, floating, workers, smoothGradients, smoothing);
+    }
+
+    internal static int ParseThreads(string threads)
+    {
+        if (!int.TryParse(threads.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int workers) || workers != -1 && workers < 1)
+            throw new ArgumentException("CPU workers must be -1 (automatic) or a positive whole number.");
+        return workers;
     }
 
     private static void ValidateOutput(string path, bool floating)

@@ -116,6 +116,62 @@ internal static class GuiTests
             var preview = Task.Run(() => SmoothingPreview.Create(input, new(), 0.25)).GetAwaiter().GetResult();
             Check(preview.Before.IsFrozen && preview.After.IsFrozen && preview.Before.PixelWidth == 7 && preview.After.PixelHeight == 5,
                 "preview uses source dimensions and can cross worker threads");
+            static byte[] Bytes(BitmapSource bitmap)
+            {
+                int stride = (bitmap.PixelWidth * bitmap.Format.BitsPerPixel + 7) / 8;
+                var bytes = new byte[stride * bitmap.PixelHeight];
+                bitmap.CopyPixels(bytes, stride, 0);
+                return bytes;
+            }
+            var filesBefore = Directory.GetFiles(directory).Order().ToArray();
+            var erosionPreview = Task.Run(() => ErosionPreview.Create(input, custom, false, new(), 2)).GetAwaiter().GetResult();
+            Check(erosionPreview.Width == 7 && erosionPreview.Height == 5
+                && erosionPreview.Min == expected.Heights.Min() && erosionPreview.Max == expected.Heights.Max(),
+                "erosion preview evaluates the same source-resolution result as baking");
+            Check(Bytes(erosionPreview.AfterRelief).SequenceEqual(Bytes(SmoothingPreview.Relief(expected.Heights, 7, 5, custom.HeightScale))),
+                "preview shades the baked result with current height scale");
+            Check(erosionPreview.BeforeRelief.IsFrozen && erosionPreview.AfterRelief.IsFrozen
+                && erosionPreview.BeforeHeight.IsFrozen && erosionPreview.AfterHeight.IsFrozen,
+                "erosion preview images can cross worker threads");
+            var smoothing = new GradientSmoothing { Radius = 3, EdgeThreshold = 0.02 };
+            var smoothPreview = Task.Run(() => ErosionPreview.Create(stepped, custom, true, smoothing, 1)).GetAwaiter().GetResult();
+            var smoothExpected = Filter.Bake(steps, steps.Length, 1, custom, smoothGradients: true, smoothing: smoothing).Heights;
+            Check(smoothPreview.Smoothed && smoothPreview.Min == smoothExpected.Min() && smoothPreview.Max == smoothExpected.Max()
+                && Bytes(smoothPreview.AfterHeight).SequenceEqual(Bytes(ErosionPreview.Heightmap(smoothExpected, steps.Length, 1))),
+                "preview includes selected smoothing before erosion");
+            var unchanged = ErosionPreview.Create(input, new() { Strength = 0 }, false, new(), 1);
+            Check(Bytes(unchanged.BeforeRelief).SequenceEqual(Bytes(unchanged.AfterRelief))
+                && Bytes(unchanged.BeforeHeight).SequenceEqual(Bytes(unchanged.AfterHeight)), "zero strength preview preserves input");
+            var clippedPreview = ErosionPreview.Create(input, new() { Strength = 100, HeightOffset = -1 }, false, new(), 1);
+            Check(clippedPreview.Min < 0 && clippedPreview.Clipped > 0, "preview reports unclamped range and clipping");
+            Check(Bytes(ErosionPreview.Heightmap([-0.5f, 0, 0.5f, 1, 1.5f], 5, 1)).SequenceEqual(new byte[] { 0, 0, 128, 255, 255 }),
+                "height display uses fixed 0–1 range without normalization");
+            var largeDisplay = ErosionPreview.Heightmap(new float[1601 * 3], 1601, 3);
+            Check(largeDisplay.PixelWidth == 800 && largeDisplay.PixelHeight == 1, "display size is bounded and keeps rectangular proportions");
+            Check(Directory.GetFiles(directory).Order().SequenceEqual(filesBefore) && File.ReadAllBytes(input).SequenceEqual(original),
+                "erosion preview creates no files and preserves source");
+            Reject(() => BakeRequest.ParseThreads("0"), "preview rejects invalid workers");
+            var previewWindow = new ErosionPreviewWindow(erosionPreview);
+            try
+            {
+                Check(ReferenceEquals(previewWindow.After.Source, erosionPreview.AfterRelief), "preview opens in shaded relief mode");
+                previewWindow.ViewMode.SelectedIndex = 1;
+                Check(ReferenceEquals(previewWindow.Before.Source, erosionPreview.BeforeHeight)
+                    && ReferenceEquals(previewWindow.After.Source, erosionPreview.AfterHeight), "view selector switches both images together");
+                previewWindow.ViewMode.SelectedIndex = 0;
+                if (screenshot != null)
+                {
+                    var content = (FrameworkElement)previewWindow.Content;
+                    content.Measure(new Size(1060, 640)); content.Arrange(new Rect(0, 0, 1060, 640)); content.UpdateLayout();
+                    var bitmap = new RenderTargetBitmap(1060, 640, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(content);
+                    var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(screenshot))!,
+                        Path.GetFileNameWithoutExtension(screenshot) + "-preview.png"));
+                    encoder.Save(stream);
+                }
+            }
+            finally { previewWindow.Close(); }
             foreach (var (width, height) in new[] { (1, 1), (1, 13), (17, 1), (7, 5) })
             {
                 var constant = Enumerable.Repeat(0.3f, width * height).ToArray();
@@ -123,7 +179,7 @@ internal static class GuiTests
                     smoothing: new() { Radius = 128 }).Heights;
                 Check(filtered.SequenceEqual(constant), "large radius preserves constant tiny and rectangular rasters");
             }
-            Console.WriteLine("GUI self-tests passed (all settings, JSON, validation, background bake, PNG/ridge/float TIFF).");
+            Console.WriteLine("GUI self-tests passed (all settings, JSON, validation, background bake, PNG/ridge/float TIFF, erosion preview).");
         }
         finally
         {

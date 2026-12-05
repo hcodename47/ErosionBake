@@ -16,7 +16,7 @@ internal static class SmoothingPreview
         return (Relief(image.Pixels, image.Width, image.Height, heightScale), Relief(smoothed, image.Width, image.Height, heightScale));
     }
 
-    private static BitmapSource Relief(float[] values, int width, int height, double heightScale)
+    internal static BitmapSource Relief(float[] values, int width, int height, double heightScale)
     {
         double scale = Math.Min(1, 800.0 / Math.Max(width, height));
         int w = Math.Max(1, (int)(width * scale)), h = Math.Max(1, (int)(height * scale));
