@@ -14,6 +14,12 @@ internal sealed class MainWindow : Window
 {
     internal readonly Dictionary<string, TextBox> Editors = new();
     private readonly TextBox input = new(), output = new(), ridge = new(), threads = new() { Text = "-1", Width = 80 };
+    private readonly CheckBox smoothGradients = new()
+    {
+        Content = "Smooth gradients before erosion",
+        ToolTip = "Softens small height steps from banding while limiting smoothing across sharp edges.",
+        Margin = new(0, 8, 0, 4)
+    };
     private readonly CheckBox floatOutput = new() { Content = "32-bit float TIFF (preserve heights outside 0–1)", Margin = new(0, 8, 0, 4) };
     private readonly CheckBox ridgeEnabled = new() { Content = "Also save a ridge map", Margin = new(0, 8, 0, 4) };
     private readonly StackPanel form = new();
@@ -25,7 +31,7 @@ internal sealed class MainWindow : Window
     // Metadata controls presentation only. Settings remains the source of truth for values and validation.
     private static readonly Dictionary<string, string> Hints = new()
     {
-        ["Strength"] = "Erosion amount. 0 preserves the input; range 0–100.",
+        ["Strength"] = "Erosion amount. 0 applies only the optional gradient smoothing; range 0–100.",
         ["Scale"] = "Feature width and depth; range 0.0001–100.",
         ["HeightScale"] = "Vertical terrain extent relative to the shorter image side; at least 0.000001.",
         ["Octaves"] = "Layers of finer gullies, 0–12. More layers take longer.",
@@ -72,6 +78,7 @@ internal sealed class MainWindow : Window
         form.Children.Add(new TextBlock { Text = "Heightmap erosion baker", FontSize = 27, FontWeight = FontWeights.SemiBold });
         form.Children.Add(new TextBlock { Text = "Choose a painted heightmap, adjust the look, and bake. Your input stays safe.", Margin = new(0, 4, 0, 18), TextWrapping = TextWrapping.Wrap });
         AddPath("Input heightmap", input, BrowseInput);
+        form.Children.Add(smoothGradients);
         AddPath("Eroded heightmap", output, () => BrowseOutput(output, floatOutput.IsChecked == true));
         form.Children.Add(floatOutput);
         form.Children.Add(ridgeEnabled);
@@ -194,7 +201,7 @@ internal sealed class MainWindow : Window
         {
             var settings = ReadSettings();
             var request = BakeRequest.Create(input.Text, output.Text, ridgeEnabled.IsChecked == true ? ridge.Text : null,
-                floatOutput.IsChecked == true, threads.Text);
+                floatOutput.IsChecked == true, threads.Text, smoothGradients.IsChecked == true);
             var existing = new[] { request.Output, request.Ridge }.Where(p => p != null && File.Exists(p)).ToArray();
             if (existing.Length > 0 && MessageBox.Show(this, "Replace these existing files?\n\n" + string.Join("\n", existing), "Replace output files", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             busy = true; form.IsEnabled = false; progress.Visibility = Visibility.Visible; progress.IsIndeterminate = true;

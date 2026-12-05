@@ -143,17 +143,19 @@ public static class Filter
     }
 
     public static (float[] Heights, float[]? Ridges) Bake(float[] input, int width, int height,
-        Settings s, bool ridges = false, int threads = -1)
+        Settings s, bool ridges = false, int threads = -1, bool smoothGradients = false)
     {
         s.Validate();
         if (width < 1 || height < 1 || input.Length != checked(width * height))
             throw new ArgumentException("Invalid raster dimensions.");
         if (input.Any(v => !float.IsFinite(v))) throw new ArgumentException("Heightmap contains NaN or infinity.");
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = threads };
+        if (smoothGradients) input = SmoothGradients(input, width, height, parallel);
         float[] output = new float[input.Length];
         float[]? ridge = ridges ? new float[input.Length] : null;
         // One unit along the shorter image dimension: isotropic, resolution-independent cells.
         double pixelsPerUnit = Math.Min(width, height);
-        Parallel.For(0, height, new ParallelOptions { MaxDegreeOfParallelism = threads }, y =>
+        Parallel.For(0, height, parallel, y =>
         {
             int y0 = Math.Max(y - 1, 0), y1 = Math.Min(y + 1, height - 1);
             for (int x = 0; x < width; x++)
@@ -179,5 +181,41 @@ public static class Filter
             }
         });
         return (output, ridge);
+    }
+
+    private static float[] SmoothGradients(float[] original, int width, int height, ParallelOptions parallel)
+    {
+        const int passes = 16;
+        const double edgeThreshold = 4.0 / 255.0;
+        var current = (float[])original.Clone();
+        var next = new float[original.Length];
+
+        // Keep edge weights tied to the painted heights through all passes.
+        for (int pass = 0; pass < passes; pass++)
+        {
+            Parallel.For(0, height, parallel, y =>
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int i = y * width + x;
+                    double delta = 0;
+                    if (x > 0) delta += NeighborDelta(i, i - 1);
+                    if (x + 1 < width) delta += NeighborDelta(i, i + 1);
+                    if (y > 0) delta += NeighborDelta(i, i - width);
+                    if (y + 1 < height) delta += NeighborDelta(i, i + width);
+                    next[i] = (float)(current[i] + delta / 8);
+                }
+            });
+            (current, next) = (next, current);
+        }
+
+        return current;
+
+        double NeighborDelta(int i, int neighbor)
+        {
+            double originalStep = Math.Abs((double)original[i] - original[neighbor]);
+            double weight = Math.Max(0, 1 - originalStep / edgeThreshold);
+            return weight * weight * ((double)current[neighbor] - current[i]);
+        }
     }
 }

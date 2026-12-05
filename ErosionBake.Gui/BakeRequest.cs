@@ -3,9 +3,10 @@ using System.IO;
 
 namespace ErosionBake.Gui;
 
-internal sealed record BakeRequest(string Input, string Output, string? Ridge, bool Floating, int Threads)
+internal sealed record BakeRequest(string Input, string Output, string? Ridge, bool Floating, int Threads, bool SmoothGradients)
 {
-    public static BakeRequest Create(string input, string output, string? ridge, bool floating, string threads)
+    public static BakeRequest Create(string input, string output, string? ridge, bool floating, string threads,
+        bool smoothGradients = false)
     {
         if (string.IsNullOrWhiteSpace(input) || string.IsNullOrWhiteSpace(output) || ridge != null && string.IsNullOrWhiteSpace(ridge))
             throw new ArgumentException("Choose an input image and a path for each enabled output.");
@@ -19,7 +20,7 @@ internal sealed record BakeRequest(string Input, string Output, string? Ridge, b
         if (ridge != null) ValidateOutput(ridge, false);
         if (!int.TryParse(threads.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int workers) || workers != -1 && workers < 1)
             throw new ArgumentException("CPU workers must be -1 (automatic) or a positive whole number.");
-        return new(input, output, ridge, floating, workers);
+        return new(input, output, ridge, floating, workers, smoothGradients);
     }
 
     private static void ValidateOutput(string path, bool floating)
@@ -33,7 +34,7 @@ internal sealed record BakeRequest(string Input, string Output, string? Ridge, b
     public BakeResult Run(Settings settings)
     {
         var image = HeightmapIO.Read(Input);
-        var result = Filter.Bake(image.Pixels, image.Width, image.Height, settings, Ridge != null, Threads);
+        var result = Filter.Bake(image.Pixels, image.Width, image.Height, settings, Ridge != null, Threads, SmoothGradients);
         long clipped = HeightmapIO.Write(Output, result.Heights, image.Width, image.Height, Floating);
         if (Ridge != null) HeightmapIO.Write(Ridge, result.Ridges!, image.Width, image.Height);
         return new(image.Width, image.Height, result.Heights.Min(), result.Heights.Max(), clipped);

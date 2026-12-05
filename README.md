@@ -16,7 +16,9 @@ Double-click **`ErosionBake.exe`** to open the app. No terminal is needed.
 
 1. Browse for your input heightmap. The app suggests a separate `-eroded.png`
    output beside it, or you can browse to choose your own output file.
-2. Adjust the erosion settings. Each control includes a short explanation;
+2. Optionally enable **Smooth gradients before erosion** to soften shallow
+   height steps from banding. Set **Strength** to zero to bake only the smoothing.
+   Adjust the erosion settings. Each control includes a short explanation;
    expand **Advanced filter settings** for the remaining shader controls.
 3. Optionally enable a ridge map, or choose **32-bit float TIFF** and a `.tif`
    output to preserve heights outside 0–1.

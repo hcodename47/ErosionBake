@@ -79,6 +79,15 @@ internal static class GuiTests
             var floatRequest = BakeRequest.Create(input, Path.Combine(directory, "float.tif"), null, true, "-1");
             Task.Run(() => floatRequest.Run(custom)).GetAwaiter().GetResult();
             Check(HeightmapIO.Read(floatRequest.Output).Pixels.SequenceEqual(expected.Heights), "float bake preserves numerical heights");
+            string stepped = Path.Combine(directory, "stepped.tif");
+            float[] steps = [0.2f, 0.2f, 0.2f, 0.2f, 52f / 255, 52f / 255, 52f / 255, 0.5f, 0.5f];
+            HeightmapIO.Write(stepped, steps, steps.Length, 1, true);
+            var smoothRequest = BakeRequest.Create(stepped, floatRequest.Output, null, true, "2", smoothGradients: true);
+            Task.Run(() => smoothRequest.Run(new Settings { Strength = 0 })).GetAwaiter().GetResult();
+            var smoothed = HeightmapIO.Read(smoothRequest.Output).Pixels;
+            Check(smoothed[3] > steps[3] && smoothed[4] < steps[4], "smoothing softens a shallow height step");
+            Check(smoothed[7] == steps[7] && smoothed[8] == steps[8], "smoothing keeps the sharp edge");
+            Check(HeightmapIO.Read(stepped).Pixels.SequenceEqual(steps), "smoothing preserves the input file");
             Console.WriteLine("GUI self-tests passed (all settings, JSON, validation, background bake, PNG/ridge/float TIFF).");
         }
         finally
